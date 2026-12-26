@@ -5,6 +5,8 @@ export class HttpError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    /** Lets the app tell apart errors that share a status. */
+    public readonly code?: string,
   ) {
     super(message);
   }
@@ -25,5 +27,8 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, next) => {
   // HttpError, plus errors raised by Express itself (e.g. malformed JSON)
   const status = typeof err?.status === "number" ? err.status : 500;
   if (status >= 500) console.error(err);
-  res.status(status).json({ error: status >= 500 ? "Internal server error" : err.message });
+  res.status(status).json({
+    error: status >= 500 ? "Internal server error" : err.message,
+    ...(err instanceof HttpError && err.code ? { code: err.code } : {}),
+  });
 };

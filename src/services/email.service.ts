@@ -1,7 +1,16 @@
-import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
+import { createTransport } from "nodemailer";
 import { env } from "../config/env.js";
 
-const ses = new SESv2Client({ region: env.AWS_REGION });
+export const transport = createTransport({
+  host: env.SMTP_HOST,
+  port: env.SMTP_PORT,
+  secure: env.SMTP_SECURE,
+  requireTLS: true, // never send the password over an unencrypted connection
+  auth: { user: env.SMTP_USER, pass: env.SMTP_PASS },
+  connectionTimeout: 10_000,
+  greetingTimeout: 10_000,
+  socketTimeout: 20_000,
+});
 
 export interface EmailMessage {
   to: string | string[];
@@ -10,26 +19,11 @@ export interface EmailMessage {
   html?: string;
 }
 
-/** Sends an email through Amazon SES and returns the SES message id. */
-export async function sendEmail({ to, subject, text, html }: EmailMessage) {
-  if (!env.EMAIL_FROM) {
-    throw new Error("EMAIL_FROM is not set; email sending is disabled");
+/** Sends an email through Amazon SES and returns the server's reply, which includes the SES message ID. */
+export async function sendEmail(message: EmailMessage) {
+  if (!env.SMTP_USER || !env.SMTP_PASS || !env.SMTP_FROM) {
+    throw new Error("SMTP_USER, SMTP_PASS and SMTP_FROM must be set to send email");
   }
-
-  const result = await ses.send(
-    new SendEmailCommand({
-      FromEmailAddress: env.EMAIL_FROM,
-      Destination: { ToAddresses: Array.isArray(to) ? to : [to] },
-      Content: {
-        Simple: {
-          Subject: { Data: subject, Charset: "UTF-8" },
-          Body: {
-            Text: { Data: text, Charset: "UTF-8" },
-            ...(html ? { Html: { Data: html, Charset: "UTF-8" } } : {}),
-          },
-        },
-      },
-    }),
-  );
-  return result.MessageId;
+  const result = await transport.sendMail({ from: env.SMTP_FROM, ...message });
+  return result.response;
 }

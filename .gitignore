@@ -5,3 +5,6 @@ src/generated/
 .env.*
 !.env.example
 *.log
+
+# The question bank is not public: never commit the source workbook
+*.xlsx

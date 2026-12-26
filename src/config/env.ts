@@ -9,8 +9,19 @@ const schema = z.object({
     .default("http://localhost:3000")
     .transform((value) => value.split(",").map((o) => o.trim()).filter(Boolean)),
   DATABASE_URL: z.string().min(1),
-  AWS_REGION: z.string().min(1).default("ap-south-1"),
-  EMAIL_FROM: z.string().default(""),
+  SMTP_HOST: z.string().default("email-smtp.ap-southeast-2.amazonaws.com"),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_SECURE: z.stringbool().default(false),
+  SMTP_USER: z.string().default(""),
+  SMTP_PASS: z.string().default(""),
+  SMTP_FROM: z.string().default(""),
+  PUBLIC_URL: z.url({ protocol: /^https?$/ }).default("http://localhost:4000").transform((url) => url.replace(/\/+$/, "")),
+  TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  FIREBASE_PROJECT_ID: z.string().min(1),
+  JWT_SECRET: z.string().min(32),
+}).refine((e) => e.NODE_ENV !== "production" || e.PUBLIC_URL.startsWith("https://"), {
+  path: ["PUBLIC_URL"],
+  message: "must be the public https address in production, because emailed links use it",
 });
 
 const parsed = schema.safeParse(process.env);

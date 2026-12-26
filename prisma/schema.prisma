@@ -19,4 +19,130 @@ model User {
   role      Role     @default(USER)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  firebaseUid   String?        @unique
+  photoUrl      String?
+  refreshTokens RefreshToken[]
+
+  passwordHash    String? // null: signs in with Google only
+  emailVerifiedAt DateTime? // null: the address is not proven, so no sign-in
+  emailTokens     EmailToken[]
+}
+
+enum EmailTokenPurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+/// A single-use link sent by email.
+model EmailToken {
+  id        String            @id @default(uuid())
+  tokenHash String            @unique // SHA-256; the token itself is never stored
+  purpose   EmailTokenPurpose
+  userId    String
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime          @default(now())
+  expiresAt DateTime
+  usedAt    DateTime? // set when used, or cancelled by a newer link
+
+  @@index([userId, purpose, createdAt])
+}
+
+/// One use of a sign-in session. Refreshing replaces the row with a new one in
+/// the same family (one family per signed-in device).
+model RefreshToken {
+  id        String    @id @default(uuid())
+  tokenHash String    @unique // SHA-256; the token itself is never stored
+  familyId  String
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  usedAt    DateTime? // set once it has been exchanged for a new one
+  revokedAt DateTime?
+
+  @@index([familyId])
+  @@index([userId])
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+/// One syllabus unit, e.g. "Indian Polity". Shown as a subject card in Practice.
+model Category {
+  id      String  @id
+  subject String
+  nameEn  String
+  nameTa  String
+  order   Int
+  topics  Topic[]
+}
+
+/// A main topic inside a unit. Its questions are split into numbered stages.
+model Topic {
+  id         String             @id // workbook topic code, e.g. "GRA-01"
+  categoryId String
+  category   Category           @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  nameEn     String
+  nameTa     String
+  order      Int
+  stageCount Int
+  questions  PracticeQuestion[]
+
+  @@index([categoryId])
+}
+
+model PracticeQuestion {
+  id            String     @id // workbook question ID, e.g. "TAM-00001"
+  topicId       String
+  topic         Topic      @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  stage         Int
+  position      Int
+  textTa        String
+  textEn        String
+  optionsTa     String[]
+  optionsEn     String[]
+  answer        String
+  explanationTa String
+  explanationEn String
+  difficulty    Difficulty
+  type          String
+  reference     String?
+  factCheck     String
+
+  @@unique([topicId, stage, position])
+}
+
+/// A real TNPSC paper. Kept apart from practice questions on purpose.
+model Paper {
+  id        String          @id // e.g. "2025-general-studies"
+  year      Int
+  examDate  String
+  subject   String
+  finalKey  Boolean // false: only TNPSC's first (tentative) key is available
+  questions PaperQuestion[]
+
+  @@unique([year, subject])
+}
+
+model PaperQuestion {
+  id        String   @id // e.g. "PYQ-2025-GT-001"
+  paperId   String
+  paper     Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  number    Int
+  topic     String
+  textTa    String?
+  textEn    String?
+  optionsTa String[]
+  optionsEn String[]
+  accepted  String[] // TNPSC sometimes accepts more than one option
+  note      String?
+  usage     String // the workbook's "Use in app" status
+  type      String
+  figure    String? // image as a data URI
+
+  @@unique([paperId, number])
 }
