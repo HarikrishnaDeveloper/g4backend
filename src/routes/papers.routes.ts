@@ -6,6 +6,7 @@ export const papersRouter = Router();
 
 papersRouter.get("/", async (_req, res) => {
   const papers = await prisma.paper.findMany({
+    where: { questions: { some: {} } },
     orderBy: [{ year: "desc" }, { subject: "asc" }],
     include: { _count: { select: { questions: true } } },
   });

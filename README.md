@@ -21,6 +21,22 @@ workbook is invalid, nothing changes. Add `--verified-only` to leave out practic
 Stages are rebuilt on each import (about 10 questions each, easy to hard within a topic), so adding or
 removing questions can move others between stages. The workbook is never committed.
 
+Day to day, use the admin panel's Import page instead: it adds or updates one category or paper, and shows the
+changes before saving them.
+
+## Admin panel accounts
+
+Admins are separate from students. This creates one and prints its password; for an existing username it sets a new
+password and signs them out everywhere:
+
+```sh
+npm run admin:create -- <username>            # development
+node dist/scripts/create-admin.js <username>  # server, after npm run build
+```
+
+Everything under `/api/admin` except `/login` needs an admin session, which lasts 12 hours. Only a hash of the session
+token is stored. If nginx is in front, set `client_max_body_size 25m` and `proxy_read_timeout 180s` for imports.
+
 ## API
 
 | Route | Returns |

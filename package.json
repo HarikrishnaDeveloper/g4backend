@@ -19,6 +19,7 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
+    "admin:create": "tsx src/scripts/create-admin.ts",
     "import:questions": "tsx scripts/import-questions.ts"
   },
   "dependencies": {
@@ -26,10 +27,12 @@
     "@prisma/client": "^7.9.1",
     "cors": "^2.8.5",
     "dotenv": "^17.0.0",
+    "exceljs": "^4.4.0",
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.6",
     "helmet": "^8.0.0",
     "jose": "^6.3.1",
+    "jszip": "^3.10.2",
     "nodemailer": "^11.4.0",
     "zod": "^4.0.0"
   },
@@ -38,8 +41,6 @@
     "@types/express": "^5.0.0",
     "@types/node": "^22.0.0",
     "@types/nodemailer": "^8.0.2",
-    "exceljs": "^4.4.0",
-    "jszip": "^3.10.2",
     "prisma": "^7.9.1",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"

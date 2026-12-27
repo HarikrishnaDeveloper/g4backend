@@ -35,3 +35,12 @@ export const loginLimits = [
 ];
 
 export const linkLimit = limit({ windowMs: 15 * MINUTE, limit: 100 });
+
+/** Failed admin sign-ins in 15 minutes: 10 per username from one address. The panel's own server is one address. */
+export const adminLoginLimit = limit({
+  windowMs: 15 * MINUTE,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) =>
+    `${ipKeyGenerator(req.ip ?? "")} ${String(req.body?.username ?? "").trim().toLowerCase().slice(0, 40)}`,
+});

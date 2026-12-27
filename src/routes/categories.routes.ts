@@ -27,9 +27,10 @@ export const categoriesRouter = Router();
 categoriesRouter.get("/", async (_req, res) => {
   const categories = await prisma.category.findMany({
     orderBy: { order: "asc" },
-    include: { topics: { orderBy: { order: "asc" }, select: topicSelect } },
+    include: { topics: { where: { stageCount: { gt: 0 } }, orderBy: { order: "asc" }, select: topicSelect } },
   });
-  res.json(categories.map((c) => ({ ...c, topics: c.topics.map(toTopic) })));
+  // An admin can delete the last question of a topic; the app has nothing to show for it.
+  res.json(categories.filter((c) => c.topics.length > 0).map((c) => ({ ...c, topics: c.topics.map(toTopic) })));
 });
 
 export const topicsRouter = Router();
