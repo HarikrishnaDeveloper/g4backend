@@ -154,6 +154,7 @@ model Admin {
   username     String         @unique // lower case
   passwordHash String
   createdAt    DateTime       @default(now())
+  lastLoginAt  DateTime?
   sessions     AdminSession[]
 }
 
@@ -165,4 +166,16 @@ model AdminSession {
   expiresAt DateTime
 
   @@index([adminId])
+}
+
+/// Who changed what in the admin panel. The name is copied, so history stays
+/// readable after an admin is removed.
+model AdminActivity {
+  id        String   @id @default(uuid())
+  admin     String
+  area      String // "practice", "papers", "catalogue", "students", "admins", "import"
+  summary   String
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
 }

@@ -164,7 +164,7 @@ export type PracticeFile = {
 };
 
 const NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
-const SUBJECTS = ["General Tamil", "General Studies", "Aptitude & Reasoning"];
+export const SUBJECTS = ["General Tamil", "General Studies", "Aptitude & Reasoning"] as const;
 const DIFFICULTY: Record<string, string> = { easy: "EASY", medium: "MEDIUM", hard: "HARD" };
 
 const PRACTICE_COLUMNS = {
@@ -210,7 +210,7 @@ export function parsePractice(rows: Row[], onlyCategory?: string): PracticeFile 
     }
     // Syllabus order: by subject, then by the unit's Roman numeral, if it has one.
     const numeral = NUMERALS.indexOf(unit.split(".")[0]!);
-    const subjectRank = SUBJECTS.indexOf(subject);
+    const subjectRank = (SUBJECTS as readonly string[]).indexOf(subject);
     if (subjectRank < 0) problems.push(`Row ${row.line}: "Subject" must be one of ${SUBJECTS.join(", ")}`);
     const order = (subjectRank + 1) * 100 + (numeral < 0 ? 99 : numeral);
     // The last row decides, as it always has for the full workbook.

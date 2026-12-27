@@ -26,7 +26,7 @@ changes before saving them.
 
 ## Admin panel accounts
 
-Admins are separate from students. This creates one and prints its password; for an existing username it sets a new
+Admins are separate from students, and all have the same rights. After the first one, add others in the panel. This creates one and prints its password; for an existing username it sets a new
 password and signs them out everywhere:
 
 ```sh
@@ -35,7 +35,8 @@ node dist/scripts/create-admin.js <username>  # server, after npm run build
 ```
 
 Everything under `/api/admin` except `/login` needs an admin session, which lasts 12 hours. Only a hash of the session
-token is stored. If nginx is in front, set `client_max_body_size 25m` and `proxy_read_timeout 180s` for imports.
+token is stored. Every change is written to the `AdminActivity` table, shown on the panel's Activity page; deleted
+students appear there by ID only. If nginx is in front, set `client_max_body_size 25m` and `proxy_read_timeout 180s` for imports.
 
 ## API
 

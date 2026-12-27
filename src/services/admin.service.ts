@@ -15,6 +15,7 @@ export async function adminLogin(username: string, password: string) {
   const expiresAt = new Date(Date.now() + SESSION_MS);
   await prisma.adminSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
   await prisma.adminSession.create({ data: { tokenHash: hash(token), adminId: admin.id, expiresAt } });
+  await prisma.admin.update({ where: { id: admin.id }, data: { lastLoginAt: new Date() } });
   return { token, expiresAt, username };
 }
 
@@ -52,3 +53,26 @@ export async function setUpAdmin(username: string): Promise<{ password: string; 
   }
   return { password, isNew: !old };
 }
+
+export const listAdmins = () =>
+  prisma.admin.findMany({
+    orderBy: { username: "asc" },
+    select: { id: true, username: true, createdAt: true, lastLoginAt: true },
+  });
+
+export async function addAdmin(username: string) {
+  if (await prisma.admin.findUnique({ where: { username } })) throw new HttpError(409, "This username is already taken");
+  return (await setUpAdmin(username)).password;
+}
+
+/** Your own account is refused, so there is always at least one admin left. */
+export async function findOtherAdmin(id: string, ownId: string) {
+  if (id === ownId) throw new HttpError(400, "You cannot do this to your own account");
+  const admin = await prisma.admin.findUnique({ where: { id } });
+  if (!admin) throw new HttpError(404, "Admin not found");
+  return admin;
+}
+
+export const removeAdmin = (id: string) => prisma.admin.delete({ where: { id } });
+
+export const USERNAME = /^[a-z0-9._-]{3,40}$/;

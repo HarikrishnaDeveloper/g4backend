@@ -56,7 +56,9 @@ before(async () => {
 after(async () => {
   await prisma.category.deleteMany({ where: { id: category } });
   await prisma.paper.deleteMany({ where: { id: paper } });
-  await prisma.admin.deleteMany({ where: { username } });
+  await prisma.user.deleteMany({ where: { email: { endsWith: `-${run}@example.test` } } });
+  await prisma.adminActivity.deleteMany({ where: { admin: { endsWith: run } } });
+  await prisma.admin.deleteMany({ where: { username: { endsWith: run } } });
   await prisma.$disconnect();
   server.closeAllConnections();
   server.close();
@@ -105,7 +107,12 @@ test("every admin route needs an admin", async () => {
     ["GET", "/me"], ["POST", "/logout"], ["POST", "/password"], ["GET", "/overview"], ["GET", "/practice"],
     ["GET", "/practice/x"], ["POST", "/practice"], ["PUT", "/practice/x"], ["DELETE", "/practice/x"],
     ["GET", "/paper-questions"], ["GET", "/paper-questions/x"], ["POST", "/paper-questions"], ["PUT", "/paper-questions/x"],
-    ["DELETE", "/paper-questions/x"], ["GET", "/export?kind=practice"], ["POST", "/import?kind=all&apply=true"],
+    ["DELETE", "/paper-questions/x"], ["GET", "/export?kind=practice"], ["GET", "/dashboard"], ["GET", "/search?q=abc"], ["POST", "/practice/bulk"],
+    ["POST", "/paper-questions/bulk"], ["POST", "/categories"], ["PUT", "/categories/x"], ["DELETE", "/categories/x"],
+    ["POST", "/topics"], ["PUT", "/topics/x"], ["DELETE", "/topics/x"], ["POST", "/papers"], ["PUT", "/papers/x"],
+    ["DELETE", "/papers/x"], ["GET", "/students"], ["GET", "/students/x"], ["POST", "/students/x/sign-out"],
+    ["DELETE", "/students/x"], ["GET", "/admins"], ["POST", "/admins"], ["POST", "/admins/x/reset-password"],
+    ["DELETE", "/admins/x"], ["GET", "/activity"], ["POST", "/import?kind=all&apply=true"],
   ];
   for (const [method, path] of routes) {
     for (const auth of [null, "wrong", "eyJhbGciOiJIUzI1NiJ9.e30.x"]) {
@@ -255,4 +262,145 @@ test("import: every Tamil letter survives a large file", async () => {
 
   const back = await upload(await download({ kind: "practice", scope: category }), { kind: "practice", replace: "true" });
   assert.deepEqual([back.body.practice.unchanged, back.body.practice.removed], [300, 0]);
+});
+
+test("lists: filters, sorting and page size", async () => {
+  await wipe();
+  for (let n = 1; n <= 12; n++) {
+    await call("POST", "/admin/practice", practice(n, { difficulty: n % 3 ? "EASY" : "HARD", factCheck: n % 2 ? "Verified" : "To verify against textbook" }));
+  }
+  const list = async (query: string) => (await call("GET", `/admin/practice?category=${category}&${query}`)).body;
+  assert.equal((await list("difficulty=HARD")).total, 4);
+  assert.equal((await list("checked=yes")).total, 6);
+  assert.equal((await list("checked=no&difficulty=HARD")).total, 2);
+  const second = await list("size=5&page=3");
+  assert.deepEqual([second.total, second.questions.length], [12, 2]);
+  const up = (await list("sort=id&dir=asc")).questions.map((q: { id: string }) => q.id);
+  const down = (await list("sort=id&dir=desc")).questions.map((q: { id: string }) => q.id);
+  assert.deepEqual(up, [...down].reverse());
+  assert.equal((await call("GET", "/admin/practice?size=1000")).status, 400);
+  assert.equal((await call("GET", "/admin/practice?sort=passwordHash")).status, 400);
+});
+
+test("changing and deleting many questions keeps stages in order", async () => {
+  await wipe();
+  const ids: string[] = [];
+  for (let n = 1; n <= 16; n++) ids.push((await call("POST", "/admin/practice", practice(n))).body.id);
+  const bulk = (body: object) => call("POST", "/admin/practice/bulk", body);
+
+  assert.equal((await bulk({ action: "change", ids: ids.slice(14), change: { difficulty: "EASY", factCheck: "Verified by working" } })).body.count, 2);
+  assert.deepEqual((await places()).slice(0, 3), ["1.1 Question 15", "1.2 Question 16", "1.3 Question 1"]);
+
+  assert.equal((await bulk({ action: "change", ids: ids.slice(0, 4), change: { topicId: otherTopic } })).body.count, 4);
+  assert.equal((await places()).length, 12);
+  assert.equal((await prisma.topic.findUniqueOrThrow({ where: { id: otherTopic } })).stageCount, 1);
+
+  assert.equal((await bulk({ action: "delete", ids: [...ids.slice(4, 9), "missing"] })).body.count, 5);
+  assert.deepEqual((await places()).map((p) => p.split(" ")[0]), ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"]);
+
+  assert.equal((await bulk({ action: "change", ids: ids.slice(0, 1), change: { topicId: "missing" } })).status, 400);
+  assert.equal((await bulk({ action: "change", ids, change: {} })).status, 400);
+  assert.equal((await bulk({ action: "delete", ids: [] })).status, 400);
+  assert.equal((await bulk({ action: "delete", ids: Array.from({ length: 101 }, String) })).status, 400);
+});
+
+test("categories, topics and papers: add, edit, and delete only when empty", async () => {
+  const data = { subject: "General Tamil", nameEn: `Extra ${run}`, nameTa: "கூடுதல்", order: 5 };
+  const made = await call("POST", "/admin/categories", data);
+  assert.deepEqual([made.status, made.body.id], [201, `extra-${run}`]);
+  assert.equal((await call("POST", "/admin/categories", data)).status, 409);
+  assert.equal((await call("POST", "/admin/categories", { ...data, nameEn: "தமிழ்" })).status, 400);
+  assert.equal((await call("POST", "/admin/categories", { ...data, subject: "Other" })).status, 400);
+  assert.equal((await call("PUT", `/admin/categories/${made.body.id}`, { ...data, nameTa: "புதிய", order: 7 })).status, 200);
+  assert.equal((await call("PUT", `/admin/categories/${made.body.id}`, { ...data, nameEn: "Renamed" })).status, 400);
+  assert.equal((await call("PUT", "/admin/categories/missing", data)).status, 404);
+
+  const t = { id: `x${run}-01`, categoryId: made.body.id, nameEn: "One", nameTa: "ஒன்று", order: 1 };
+  const topicMade = await call("POST", "/admin/topics", t);
+  assert.deepEqual([topicMade.status, topicMade.body.id], [201, t.id.toUpperCase()]);
+  assert.equal((await call("POST", "/admin/topics", t)).status, 409);
+  assert.equal((await call("POST", "/admin/topics", { ...t, id: "bad code!" })).status, 400);
+  assert.equal((await call("PUT", `/admin/topics/${topicMade.body.id}`, { ...t, categoryId: "missing" })).status, 400);
+  assert.equal((await call("DELETE", `/admin/categories/${made.body.id}`)).status, 409);
+
+  const q = await call("POST", "/admin/practice", practice(1, { topicId: topicMade.body.id }));
+  assert.equal((await call("DELETE", `/admin/topics/${topicMade.body.id}`)).status, 409);
+  await call("DELETE", `/admin/practice/${q.body.id}`);
+  assert.equal((await call("DELETE", `/admin/topics/${topicMade.body.id}`)).status, 204);
+  assert.equal((await call("DELETE", `/admin/categories/${made.body.id}`)).status, 204);
+
+  const p = { year: 1992, subject: `Test ${run}`, examDate: "01.01.1992", finalKey: false };
+  const paperMade = await call("POST", "/admin/papers", p);
+  assert.equal(paperMade.body.id, `1992-test-${run}`);
+  assert.equal((await call("PUT", `/admin/papers/${paperMade.body.id}`, { ...p, finalKey: true })).status, 200);
+  assert.equal((await call("PUT", `/admin/papers/${paperMade.body.id}`, { ...p, year: 1993 })).status, 400);
+  assert.equal((await call("DELETE", `/admin/papers/${paperMade.body.id}`)).status, 204);
+  assert.equal((await call("DELETE", `/admin/papers/${paperMade.body.id}`)).status, 404);
+});
+
+test("students: list, details, sign out and delete, never exposing secrets", async () => {
+  const email = `student-${run}@example.test`;
+  const user = await prisma.user.create({
+    data: {
+      email, name: "Student", passwordHash: "secret-hash", firebaseUid: `uid-${run}`, emailVerifiedAt: new Date(),
+      refreshTokens: {
+        create: [
+          { tokenHash: `a${run}`, familyId: "f1", expiresAt: new Date(Date.now() + 60_000) },
+          { tokenHash: `b${run}`, familyId: "f1", expiresAt: new Date(Date.now() + 60_000), usedAt: new Date() },
+          { tokenHash: `c${run}`, familyId: "f2", expiresAt: new Date(0) },
+        ],
+      },
+    },
+  });
+  const list = await call("GET", `/admin/students?search=STUDENT-${run}&status=verified&method=google`);
+  assert.equal(list.body.total, 1);
+  assert.equal((await call("GET", `/admin/students?search=${run}&status=unverified`)).body.total, 0);
+  const one = await call("GET", `/admin/students/${user.id}`);
+  assert.equal(one.body.devices, 1);
+  assert.doesNotMatch(JSON.stringify([list.body, one.body]), /secret-hash|uid-|tokenHash/);
+
+  assert.equal((await call("POST", `/admin/students/${user.id}/sign-out`)).status, 204);
+  assert.equal((await call("GET", `/admin/students/${user.id}`)).body.devices, 0);
+  assert.equal((await call("DELETE", `/admin/students/${user.id}`)).status, 204);
+  assert.equal((await call("GET", `/admin/students/${user.id}`)).status, 404);
+  assert.equal(await prisma.refreshToken.count({ where: { userId: user.id } }), 0);
+  assert.doesNotMatch(JSON.stringify((await call("GET", "/admin/activity?area=students")).body), new RegExp(email));
+});
+
+test("admins: add, reset and remove others, but not yourself", async () => {
+  const added = await call("POST", "/admin/admins", { username: `Second-${run}` });
+  assert.equal(added.status, 201);
+  assert.equal((await call("POST", "/admin/admins", { username: `second-${run}` })).status, 409);
+  assert.equal((await call("POST", "/admin/admins", { username: "a b" })).status, 400);
+  const otherToken = (await login(added.body.password, `second-${run}`)).body.token;
+
+  const { ownId, admins } = (await call("GET", "/admin/admins")).body;
+  assert.doesNotMatch(JSON.stringify(admins), /passwordHash|scrypt/);
+  const other = admins.find((a: { username: string }) => a.username === `second-${run}`);
+  assert.ok(other.lastLoginAt);
+
+  const reset = await call("POST", `/admin/admins/${other.id}/reset-password`);
+  assert.equal((await call("GET", "/admin/me", undefined, otherToken)).status, 401);
+  assert.equal((await login(added.body.password, `second-${run}`)).status, 401);
+  const newToken = (await login(reset.body.password, `second-${run}`)).body.token;
+
+  assert.equal((await call("DELETE", `/admin/admins/${ownId}`)).status, 400);
+  assert.equal((await call("POST", `/admin/admins/${ownId}/reset-password`)).status, 400);
+  assert.equal((await call("DELETE", `/admin/admins/${other.id}`)).status, 204);
+  assert.equal((await call("GET", "/admin/me", undefined, newToken)).status, 401);
+
+  const history = JSON.stringify((await call("GET", `/admin/activity?area=admins&admin=${username}`)).body);
+  assert.match(history, new RegExp(`Removed admin second-${run}`));
+  assert.doesNotMatch(history, new RegExp(`${added.body.password}|${reset.body.password}`));
+});
+
+test("dashboard and search", async () => {
+  const board = (await call("GET", "/admin/dashboard")).body;
+  assert.equal(board.newStudents.length, 30);
+  assert.ok(board.checked <= board.practiceQuestions);
+  assert.ok(board.activity.length > 0);
+  await wipe();
+  await call("POST", "/admin/practice", practice(1, { textEn: `Needle ${run}` }));
+  assert.equal((await call("GET", `/admin/search?q=needle%20${run}`)).body.practice.length, 1);
+  assert.equal((await call("GET", "/admin/search?q=a")).status, 400);
 });

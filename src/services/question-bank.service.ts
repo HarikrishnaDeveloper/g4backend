@@ -3,7 +3,7 @@ import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { HttpError } from "../middleware/error.js";
 import type { PaperQuestionInput, PracticeInput } from "./question-schema.js";
-import { parsePapers, type PapersFile, parsePractice, type PracticeFile, readFigures, readTables } from "./workbook.service.js";
+import { parsePapers, type PapersFile, parsePractice, type PracticeFile, readFigures, readTables, slug } from "./workbook.service.js";
 
 // All changes to questions go through here, so stages always stay in order.
 
@@ -97,6 +97,123 @@ export async function savePaperQuestion(id: string | null, data: PaperQuestionIn
 export async function deletePaperQuestion(id: string) {
   const { count } = await prisma.paperQuestion.deleteMany({ where: { id } });
   if (count === 0) throw new HttpError(404, "Question not found");
+}
+
+// ---- Many questions at once ----
+
+export type PracticeChange = { topicId?: string; difficulty?: "EASY" | "MEDIUM" | "HARD"; factCheck?: string };
+
+/** Returns how many questions were changed. */
+export async function changePractice(ids: string[], change: PracticeChange | null): Promise<number> {
+  return prisma.$transaction(
+    async (db) => {
+      await lock(db);
+      const rows = await db.practiceQuestion.findMany({
+        where: { id: { in: ids } },
+        orderBy: [{ topicId: "asc" }, { stage: "asc" }, { position: "asc" }],
+        select: { id: true, topicId: true },
+      });
+      const where = { id: { in: rows.map((r) => r.id) } };
+      const touched = new Set(rows.map((r) => r.topicId));
+      if (!change) {
+        await db.practiceQuestion.deleteMany({ where });
+      } else {
+        const { topicId, ...values } = change;
+        if (Object.keys(values).length > 0) await db.practiceQuestion.updateMany({ where, data: values });
+        if (topicId) {
+          if (!(await db.topic.findUnique({ where: { id: topicId } }))) throw new HttpError(400, "Choose a topic");
+          const moving = rows.filter((r) => r.topicId !== topicId);
+          for (const [i, { id }] of moving.entries()) {
+            await db.practiceQuestion.update({ where: { id }, data: { topicId, stage: UNPLACED, position: i } });
+          }
+          touched.add(topicId);
+        }
+      }
+      if (!change || change.topicId || change.difficulty) for (const topicId of touched) await restage(db, topicId);
+      return rows.length;
+    },
+    { timeout: 60_000, maxWait: 15_000 },
+  );
+}
+
+export async function changePaperQuestions(ids: string[], change: { usage: string } | null): Promise<number> {
+  const where = { id: { in: ids } };
+  const { count } = change
+    ? await prisma.paperQuestion.updateMany({ where, data: change })
+    : await prisma.paperQuestion.deleteMany({ where });
+  return count;
+}
+
+// ---- Categories, topics and papers ----
+
+type CategoryInput = { subject: string; nameEn: string; nameTa: string; order: number };
+type TopicInput = { categoryId: string; nameEn: string; nameTa: string; order: number };
+type PaperInput = { year: number; subject: string; examDate: string; finalKey: boolean };
+
+/** Turns the database's own rules into messages. */
+async function guarded<T>(work: Promise<T>, taken: string): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (isCode(error, "P2002")) throw new HttpError(409, taken);
+    if (isCode(error, "P2025")) throw new HttpError(404, "This no longer exists");
+    if (isCode(error, "P2003")) throw new HttpError(400, "Choose a category");
+    throw error;
+  }
+}
+
+/** The ID comes from the English name, as it does in Excel files, so an import finds the same category. */
+export async function saveCategory(id: string | null, data: CategoryInput) {
+  if (id) {
+    const old = await prisma.category.findUnique({ where: { id } });
+    if (old && old.nameEn !== data.nameEn) {
+      throw new HttpError(400, "The English name cannot be changed, because Excel imports find the category by it");
+    }
+    return (await guarded(prisma.category.update({ where: { id }, data }), "")).id;
+  }
+  const newCategoryId = slug(data.nameEn);
+  if (!newCategoryId) throw new HttpError(400, "The English name needs English letters");
+  return (await guarded(prisma.category.create({ data: { ...data, id: newCategoryId } }), "A category with this name already exists")).id;
+}
+
+export async function saveTopic(id: string | null, code: string, data: TopicInput) {
+  if (id) return (await guarded(prisma.topic.update({ where: { id }, data }), "")).id;
+  return (await guarded(prisma.topic.create({ data: { ...data, id: code, stageCount: 0 } }), `Topic code ${code} is already used`)).id;
+}
+
+/** A paper's ID never changes, because students' saved results refer to it. */
+export async function savePaper(id: string | null, data: PaperInput) {
+  const taken = "This paper already exists";
+  if (id) {
+    const old = await prisma.paper.findUnique({ where: { id } });
+    if (old && (old.year !== data.year || old.subject !== data.subject)) {
+      throw new HttpError(400, "The year and subject cannot be changed, because students' results refer to them");
+    }
+    return (await guarded(prisma.paper.update({ where: { id }, data }), taken)).id;
+  }
+  if (!slug(data.subject)) throw new HttpError(400, "The subject needs English letters");
+  return (await guarded(prisma.paper.create({ data: { ...data, id: `${data.year}-${slug(data.subject)}` } }), taken)).id;
+}
+
+/** Only empty ones can be deleted, so one click can never remove hundreds of questions. */
+export async function deleteEmpty(kind: "category" | "topic" | "paper", id: string) {
+  await prisma.$transaction(async (db) => {
+    await lock(db);
+    const inside =
+      kind === "category"
+        ? await db.topic.count({ where: { categoryId: id } })
+        : kind === "topic"
+          ? await db.practiceQuestion.count({ where: { topicId: id } })
+          : await db.paperQuestion.count({ where: { paperId: id } });
+    if (inside > 0) throw new HttpError(409, `Move or delete the ${kind === "category" ? "topics" : "questions"} inside it first`);
+    const { count } =
+      kind === "category"
+        ? await db.category.deleteMany({ where: { id } })
+        : kind === "topic"
+          ? await db.topic.deleteMany({ where: { id } })
+          : await db.paper.deleteMany({ where: { id } });
+    if (count === 0) throw new HttpError(404, "This no longer exists");
+  });
 }
 
 // ---- Import ----
