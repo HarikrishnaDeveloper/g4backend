@@ -2,6 +2,7 @@ import express, { Router, type Response } from "express";
 import { z } from "zod";
 import type { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
+import { broadcastEvent } from "../lib/ws.js";
 import { requireAdmin } from "../middleware/admin.js";
 import { HttpError } from "../middleware/error.js";
 import { adminLoginLimit } from "../middleware/rate-limit.js";
@@ -9,6 +10,9 @@ import {
   addAdmin, adminLogin, adminLogout, changeAdminPassword, findOtherAdmin, listAdmins, removeAdmin, setUpAdmin, USERNAME,
 } from "../services/admin.service.js";
 import { record } from "../services/activity.service.js";
+import { getLeaderboard } from "../services/leaderboard.service.js";
+import { isRazorpayConfigured } from "../services/razorpay.service.js";
+import { getPricingSettings, updatePricingSettings } from "../services/settings.service.js";
 import * as bank from "../services/question-bank.service.js";
 import { paperQuestionSchema, practiceSchema } from "../services/question-schema.js";
 import { deleteStudent, getStudent, listStudents, newStudentsByDay, signOutStudent } from "../services/student.service.js";
@@ -457,4 +461,135 @@ adminRouter.post("/import", express.raw({ type: XLSX, limit: "25mb" }), async (r
     await record(admin(res), "import", `Imported an Excel file (${parts.join("; ")})`);
   }
   res.json(result);
+});
+
+// ---- Pricing, Razorpay Payments, Referrals & Leaderboard monitoring ----
+
+adminRouter.get("/pricing", async (_req, res) => {
+  const settings = await getPricingSettings();
+  res.json({ ...settings, razorpayConfigured: isRazorpayConfigured() });
+});
+
+const pricingPatch = z.object({
+  freeStageLimit: z.number().int().min(0).max(20).optional(),
+  monthlyAmountPaise: z.number().int().min(100).max(1_000_000).optional(),
+  annualAmountPaise: z.number().int().min(100).max(10_000_000).optional(),
+  razorpayMonthlyPlanId: z.string().trim().max(120).nullable().optional(),
+  razorpayAnnualPlanId: z.string().trim().max(120).nullable().optional(),
+  referralBonusPaise: z.number().int().min(0).max(100_000).optional(),
+  referralBonusDays: z.number().int().min(0).max(365).optional(),
+  referralEnabled: z.boolean().optional(),
+});
+
+adminRouter.patch("/pricing", async (req, res) => {
+  const data = pricingPatch.parse(req.body);
+  const updated = await updatePricingSettings(data);
+  await record(admin(res), "pricing", "Updated pricing and referral bonus settings");
+  broadcastEvent("pricing:updated", {
+    freeStageLimit: updated.freeStageLimit,
+    monthlyAmountPaise: updated.monthlyAmountPaise,
+    annualAmountPaise: updated.annualAmountPaise,
+    referralBonusPaise: updated.referralBonusPaise,
+    referralBonusDays: updated.referralBonusDays,
+    referralEnabled: updated.referralEnabled,
+  });
+  res.json({ ...updated, razorpayConfigured: isRazorpayConfigured() });
+});
+
+adminRouter.get("/payments", async (req, res) => {
+  const { page, size, status } = z
+    .object({
+      page: z.coerce.number().int().min(1).max(100_000).default(1),
+      size: z.coerce.number().int().min(1).max(100).default(25),
+      status: z.enum(["CREATED", "CAPTURED", "FAILED", "REFUNDED"]).optional(),
+    })
+    .parse(req.query);
+
+  const where = status ? { status } : {};
+  const [total, rows, capturedAgg, failedCount, activeSubs, autopaySubs, premiumUsers, subscriptions] = await Promise.all([
+    prisma.payment.count({ where }),
+    prisma.payment.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * size,
+      take: size,
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        subscription: { select: { razorpaySubscriptionId: true } },
+      },
+    }),
+    prisma.payment.aggregate({
+      where: { status: "CAPTURED" },
+      _sum: { amountPaise: true, walletUsedPaise: true },
+      _count: true,
+    }),
+    prisma.payment.count({ where: { status: "FAILED" } }),
+    prisma.subscription.count({ where: { status: "ACTIVE" } }),
+    prisma.subscription.count({ where: { status: "ACTIVE", razorpaySubscriptionId: { not: null } } }),
+    prisma.user.count({ where: { isPremium: true } }),
+    prisma.subscription.findMany({
+      orderBy: { updatedAt: "desc" },
+      take: 50,
+      include: { user: { select: { id: true, name: true, email: true } } },
+    }),
+  ]);
+
+  res.json({
+    razorpayConfigured: isRazorpayConfigured(),
+    summary: {
+      totalRevenuePaise: capturedAgg._sum.amountPaise ?? 0,
+      totalWalletUsedPaise: capturedAgg._sum.walletUsedPaise ?? 0,
+      capturedCount: capturedAgg._count,
+      failedCount,
+      activeSubscriptions: activeSubs,
+      activeAutopayCount: autopaySubs,
+      premiumUsers,
+    },
+    total,
+    rows,
+    subscriptions,
+  });
+});
+
+adminRouter.get("/referrals", async (req, res) => {
+  const { page, size } = z
+    .object({
+      page: z.coerce.number().int().min(1).max(100_000).default(1),
+      size: z.coerce.number().int().min(1).max(100).default(25),
+    })
+    .parse(req.query);
+
+  const [total, rows, totals] = await Promise.all([
+    prisma.referralReward.count(),
+    prisma.referralReward.findMany({
+      orderBy: { createdAt: "desc" },
+      skip: (page - 1) * size,
+      take: size,
+      include: {
+        referrer: { select: { id: true, name: true, email: true, referralCode: true } },
+        referee: { select: { id: true, name: true, email: true } },
+      },
+    }),
+    prisma.referralReward.aggregate({
+      where: { status: "CREDITED" },
+      _sum: { bonusPaise: true, bonusDays: true },
+      _count: true,
+    }),
+  ]);
+
+  res.json({
+    summary: {
+      totalReferrals: totals._count,
+      // Both referrer and referee receive the bonus.
+      totalCreditsIssuedPaise: (totals._sum.bonusPaise ?? 0) * 2,
+      totalBonusDaysIssued: (totals._sum.bonusDays ?? 0) * 2,
+    },
+    total,
+    rows,
+  });
+});
+
+adminRouter.get("/leaderboard", async (req, res) => {
+  const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) }).parse(req.query);
+  res.json(await getLeaderboard(null, limit));
 });

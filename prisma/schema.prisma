@@ -27,6 +27,27 @@ model User {
   passwordHash    String? // null: signs in with Google only
   emailVerifiedAt DateTime? // null: the address is not proven, so no sign-in
   emailTokens     EmailToken[]
+
+  // Monetisation, referrals & leaderboard
+  referralCode    String?  @unique
+  referredById    String?
+  referredBy      User?    @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
+  referrals       User[]   @relation("UserReferrals")
+  walletPaise     Int      @default(0)
+  bonusDays       Int      @default(0)
+  isPremium       Boolean  @default(false)
+  premiumUntil    DateTime?
+  bestScorePct    Float    @default(0)
+  papersAttempted Int      @default(0)
+  totalStars      Int      @default(0)
+  streakDays      Int      @default(0)
+
+  subscriptions           Subscription[]
+  payments                Payment[]
+  walletTransactions      WalletTransaction[]
+  referralRewardsGiven    ReferralReward[]    @relation("ReferrerRewards")
+  referralRewardsReceived ReferralReward[]    @relation("RefereeRewards")
+  scoreEntries            ScoreEntry[]
 }
 
 enum EmailTokenPurpose {
@@ -173,9 +194,149 @@ model AdminSession {
 model AdminActivity {
   id        String   @id @default(uuid())
   admin     String
-  area      String // "practice", "papers", "catalogue", "students", "admins", "import"
+  area      String // "practice", "papers", "catalogue", "students", "admins", "import", "pricing", "payments", "referrals"
   summary   String
   createdAt DateTime @default(now())
 
   @@index([createdAt])
+}
+
+// ---- Pricing, Razorpay Billing, Referrals & Leaderboard ----
+
+/// Singleton row (id = 1) controlling free-tier limits, plans, and referral bonuses.
+/// Editable from the Admin Panel.
+model PricingSettings {
+  id                    Int      @id @default(1)
+  freeStageLimit        Int      @default(1)
+  monthlyAmountPaise    Int      @default(4900)
+  annualAmountPaise     Int      @default(49900)
+  razorpayMonthlyPlanId String?
+  razorpayAnnualPlanId  String?
+  referralBonusPaise    Int      @default(1000)
+  referralBonusDays     Int      @default(7)
+  referralEnabled       Boolean  @default(true)
+  updatedAt             DateTime @updatedAt
+}
+
+enum PlanType {
+  MONTHLY
+  ANNUAL
+}
+
+enum SubscriptionStatus {
+  CREATED
+  ACTIVE
+  PENDING
+  HALTED
+  CANCELLED
+  COMPLETED
+  EXPIRED
+}
+
+model Subscription {
+  id                     String             @id @default(uuid())
+  userId                 String
+  user                   User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan                   PlanType
+  status                 SubscriptionStatus @default(CREATED)
+  razorpaySubscriptionId String?            @unique
+  razorpayOrderId        String?            @unique
+  amountPaise            Int
+  currentStart           DateTime?
+  currentEnd             DateTime?
+  chargeAt               DateTime?
+  paidCount              Int                @default(0)
+  activatedAt            DateTime?
+  cancelledAt            DateTime?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+  payments               Payment[]
+
+  @@index([userId, status])
+}
+
+enum PaymentStatus {
+  CREATED
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+model Payment {
+  id                String        @id @default(uuid())
+  userId            String
+  user              User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscriptionId    String?
+  subscription      Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  plan              PlanType
+  razorpayOrderId   String?       @unique
+  razorpayPaymentId String?       @unique
+  razorpaySignature String?
+  amountPaise       Int
+  walletUsedPaise   Int           @default(0)
+  currency          String        @default("INR")
+  status            PaymentStatus @default(CREATED)
+  method            String?
+  errorDescription  String?
+  paidAt            DateTime?
+  createdAt         DateTime      @default(now())
+
+  @@index([userId])
+  @@index([status, createdAt])
+  @@index([createdAt])
+}
+
+enum WalletTxType {
+  REFERRAL_BONUS_REFERRER
+  REFERRAL_BONUS_REFEREE
+  SUBSCRIPTION_DISCOUNT
+  ADMIN_ADJUSTMENT
+}
+
+model WalletTransaction {
+  id          String       @id @default(uuid())
+  userId      String
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type        WalletTxType
+  amountPaise Int          @default(0)
+  bonusDays   Int          @default(0)
+  note        String
+  createdAt   DateTime     @default(now())
+
+  @@index([userId, createdAt])
+}
+
+enum ReferralRewardStatus {
+  PENDING
+  CREDITED
+}
+
+model ReferralReward {
+  id          String               @id @default(uuid())
+  referrerId  String
+  referrer    User                 @relation("ReferrerRewards", fields: [referrerId], references: [id], onDelete: Cascade)
+  refereeId   String               @unique
+  referee     User                 @relation("RefereeRewards", fields: [refereeId], references: [id], onDelete: Cascade)
+  bonusPaise  Int
+  bonusDays   Int
+  status      ReferralRewardStatus @default(CREDITED)
+  createdAt   DateTime             @default(now())
+  creditedAt  DateTime?
+
+  @@index([referrerId, createdAt])
+}
+
+model ScoreEntry {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  paperId      String
+  correct      Int
+  total        Int
+  scorePercent Float
+  mode         String   @default("exam")
+  createdAt    DateTime @default(now())
+
+  @@index([userId, paperId])
+  @@index([scorePercent])
 }

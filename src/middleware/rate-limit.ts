@@ -36,6 +36,10 @@ export const loginLimits = [
 
 export const linkLimit = limit({ windowMs: 15 * MINUTE, limit: 100 });
 
+export const paymentLimit = limit({ windowMs: 15 * MINUTE, limit: 30 });
+export const referralLimit = limit({ windowMs: 15 * MINUTE, limit: 20 });
+export const scoreLimit = limit({ windowMs: 5 * MINUTE, limit: 30 });
+
 /** Failed admin sign-ins in 15 minutes: 10 per username from one address. The panel's own server is one address. */
 export const adminLoginLimit = limit({
   windowMs: 15 * MINUTE,

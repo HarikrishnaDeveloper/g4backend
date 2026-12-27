@@ -19,6 +19,9 @@ const schema = z.object({
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   FIREBASE_PROJECT_ID: z.string().min(1),
   JWT_SECRET: z.string().min(32),
+  RAZORPAY_KEY_ID: z.string().default(""),
+  RAZORPAY_KEY_SECRET: z.string().default(""),
+  RAZORPAY_WEBHOOK_SECRET: z.string().default(""),
 }).refine((e) => e.NODE_ENV !== "production" || e.PUBLIC_URL.startsWith("https://"), {
   path: ["PUBLIC_URL"],
   message: "must be the public https address in production, because emailed links use it",

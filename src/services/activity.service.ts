@@ -1,6 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 
-export type Area = "practice" | "papers" | "catalogue" | "students" | "admins" | "import";
+export type Area = "practice" | "papers" | "catalogue" | "students" | "admins" | "import" | "pricing" | "payments" | "referrals";
 
 /** Adds a line to the history. The change itself is already saved, so a failure here is only logged. */
 export async function record(admin: string, area: Area, summary: string) {
