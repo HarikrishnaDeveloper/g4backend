@@ -590,6 +590,11 @@ adminRouter.get("/referrals", async (req, res) => {
 });
 
 adminRouter.get("/leaderboard", async (req, res) => {
-  const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) }).parse(req.query);
-  res.json(await getLeaderboard(null, limit));
+  const { limit, period } = z
+    .object({
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      period: z.enum(["all", "week", "month"]).default("all"),
+    })
+    .parse(req.query);
+  res.json(await getLeaderboard(null, limit, period));
 });

@@ -19,8 +19,13 @@ leaderboardRouter.get("/", async (req, res) => {
       userId = null;
     }
   }
-  const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) }).parse(req.query);
-  res.json(await getLeaderboard(userId, limit));
+  const { limit, period } = z
+    .object({
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      period: z.enum(["all", "week", "month"]).default("all"),
+    })
+    .parse(req.query);
+  res.json(await getLeaderboard(userId, limit, period));
 });
 
 const scoreBody = z.object({

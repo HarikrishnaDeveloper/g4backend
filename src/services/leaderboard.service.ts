@@ -1,5 +1,7 @@
 import { prisma } from "../lib/prisma.js";
 
+export type LeaderboardPeriod = "all" | "week" | "month";
+
 export type LeaderboardEntry = {
   rank: number;
   userId: string;
@@ -69,7 +71,97 @@ export async function recordScore(params: {
 
 const displayName = (u: { name: string | null; email: string }) => u.name?.trim() || u.email.split("@")[0] || "Student";
 
-export async function getLeaderboard(currentUserId?: string | null, limit = 50) {
+export async function getLeaderboard(
+  currentUserId?: string | null,
+  limit = 50,
+  period: LeaderboardPeriod = "all",
+) {
+  if (period === "week" || period === "month") {
+    const days = period === "week" ? 7 : 30;
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const entries = await prisma.scoreEntry.findMany({
+      where: { mode: "exam", createdAt: { gte: since } },
+      select: { userId: true, paperId: true, scorePercent: true },
+    });
+
+    const perUser = new Map<string, Map<string, number>>();
+    for (const e of entries) {
+      let byPaper = perUser.get(e.userId);
+      if (!byPaper) {
+        byPaper = new Map<string, number>();
+        perUser.set(e.userId, byPaper);
+      }
+      const prev = byPaper.get(e.paperId) ?? -1;
+      if (e.scorePercent > prev) byPaper.set(e.paperId, e.scorePercent);
+    }
+
+    const userIds = Array.from(perUser.keys());
+    const users = userIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            photoUrl: true,
+            totalStars: true,
+            streakDays: true,
+            createdAt: true,
+          },
+        })
+      : [];
+
+    const ranked = users
+      .map((u) => {
+        const values = Array.from(perUser.get(u.id)?.values() ?? []);
+        const avgBest =
+          values.length > 0
+            ? Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 10) / 10
+            : 0;
+        return {
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          photoUrl: u.photoUrl,
+          bestScorePct: avgBest,
+          papersAttempted: values.length,
+          totalStars: u.totalStars,
+          streakDays: u.streakDays,
+          createdAt: u.createdAt,
+        };
+      })
+      .sort((a, b) => {
+        if (b.bestScorePct !== a.bestScorePct) return b.bestScorePct - a.bestScorePct;
+        if (b.papersAttempted !== a.papersAttempted) return b.papersAttempted - a.papersAttempted;
+        if (b.totalStars !== a.totalStars) return b.totalStars - a.totalStars;
+        return a.createdAt.getTime() - b.createdAt.getTime();
+      });
+
+    const toEntry = (u: (typeof ranked)[number], idx: number): LeaderboardEntry => ({
+      rank: idx + 1,
+      userId: u.id,
+      name: displayName(u),
+      photoUrl: u.photoUrl,
+      scorePercent: u.bestScorePct,
+      papersAttempted: u.papersAttempted,
+      totalStars: u.totalStars,
+      streakDays: u.streakDays,
+      isMe: Boolean(currentUserId && u.id === currentUserId),
+    });
+
+    const top = ranked.slice(0, limit).map(toEntry);
+    const myIndex = currentUserId ? ranked.findIndex((u) => u.id === currentUserId) : -1;
+    const myRow = myIndex >= 0 ? ranked[myIndex] : undefined;
+    const me = myRow ? toEntry(myRow, myIndex) : null;
+
+    return {
+      period,
+      totalRanked: ranked.length,
+      top,
+      me,
+    };
+  }
+
   const rankedUsers = await prisma.user.findMany({
     where: { OR: [{ papersAttempted: { gt: 0 } }, { totalStars: { gt: 0 } }] },
     orderBy: [{ bestScorePct: "desc" }, { papersAttempted: "desc" }, { totalStars: "desc" }, { createdAt: "asc" }],
@@ -103,6 +195,7 @@ export async function getLeaderboard(currentUserId?: string | null, limit = 50) 
   const me = myRow ? toEntry(myRow, myIndex) : null;
 
   return {
+    period,
     totalRanked: rankedUsers.length,
     top,
     me,
