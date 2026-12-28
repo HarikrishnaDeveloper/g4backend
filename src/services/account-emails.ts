@@ -65,3 +65,55 @@ export const passwordChangedEmail = () =>
     body: "You have been signed out on all devices. Sign in again with your new password.",
     note: "If you did not do this, use “Forgot password” in the app straight away to choose a new one.",
   });
+
+export function paymentReceiptEmail(params: {
+  receiptNumber: string;
+  paymentId: string;
+  planLabel: string;
+  amountRupees: string;
+  billingMode: "One-time" | "Autopay";
+  paidDate: string;
+  expiresDate: string;
+}) {
+  const rows = [
+    ["Receipt No.", params.receiptNumber],
+    ["Payment ID", params.paymentId],
+    ["Plan", params.planLabel],
+    ["Billing", params.billingMode],
+    ["Amount Paid", params.amountRupees],
+    ["Paid On", params.paidDate],
+    ["Valid Until", params.expiresDate],
+  ];
+  const text = [
+    "Payment Receipt — Radience Group 4 Pro",
+    "Thank you for upgrading! All TNPSC Group 4 practice stages, previous-year papers, and rankings are unlocked.",
+    ...rows.map(([k, v]) => `${k}: ${v}`),
+    "Keep this email for your records.",
+  ].join("\n");
+
+  const tableRows = rows
+    .map(
+      ([k, v]) =>
+        `<tr><td style="padding:8px 0;border-bottom:1px solid #e6e9ee;${font};font-size:14px;color:#5b6470">${k}</td>` +
+        `<td align="right" style="padding:8px 0;border-bottom:1px solid #e6e9ee;${font};font-size:14px;font-weight:700;color:#111111">${v}</td></tr>`,
+    )
+    .join("");
+
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payment Receipt — Radience Group 4</title></head>
+<body style="margin:0;background:#f3f5f8">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f5f8"><tr><td align="center" style="padding:32px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:12px;border-top:6px solid ${ORANGE}">
+<tr><td style="padding:28px 32px 0;${font};font-size:15px;font-weight:800;letter-spacing:1px;color:${NAVY}">RADIENCE <span style="color:${ORANGE}">GROUP 4</span></td></tr>
+<tr><td style="padding:20px 32px 0;${font};font-size:24px;line-height:32px;font-weight:700;color:#111111">Payment Receipt</td></tr>
+<tr><td style="padding:8px 32px 16px;${font};font-size:15px;line-height:22px;color:#333b45">Thank you for subscribing to <strong>Radience Group 4 Pro</strong>. Your full access is active.</td></tr>
+<tr><td style="padding:0 32px 20px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${tableRows}</table></td></tr>
+<tr><td style="padding:18px 32px 28px;border-top:1px solid #e6e9ee;${font};font-size:13px;line-height:20px;color:#5b6470">Keep this receipt for your records. For support, reply to this email or contact Radience Group 4 support.</td></tr>
+</table></td></tr></table></body></html>`;
+
+  return {
+    subject: `Payment Receipt (${params.amountRupees}) — Radience Group 4 Pro`,
+    text,
+    html,
+  };
+}

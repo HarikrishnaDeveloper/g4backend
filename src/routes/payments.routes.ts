@@ -7,6 +7,8 @@ import { sendToAdmins, sendToUser } from "../lib/ws.js";
 import { requireAuth } from "../middleware/auth.js";
 import { HttpError } from "../middleware/error.js";
 import { paymentLimit } from "../middleware/rate-limit.js";
+import { paymentReceiptEmail } from "../services/account-emails.js";
+import { sendEmail } from "../services/email.service.js";
 import {
   cancelRazorpaySubscription,
   createRazorpayOrder,
@@ -21,6 +23,59 @@ import { getPricingSettings } from "../services/settings.service.js";
 export const paymentsRouter = Router();
 
 const fromUnix = (secs?: number | null) => (secs ? new Date(secs * 1000) : null);
+
+const formatDateIN = (date: Date) =>
+  date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+
+const formatRupees = (paise: number) => `₹${(paise / 100).toFixed(paise % 100 === 0 ? 0 : 2)}`;
+
+async function buildAndSendReceipt(params: {
+  userId: string;
+  paymentId: string;
+  referenceId: string;
+  plan: PlanType;
+  amountPaise: number;
+  paidAt: Date;
+  expiresAt: Date;
+  isAutopay: boolean;
+}) {
+  const user = await prisma.user.findUnique({
+    where: { id: params.userId },
+    select: { email: true },
+  });
+  const receiptNumber = `RG4-${params.paymentId.slice(-8).toUpperCase()}`;
+  const receipt = {
+    receiptNumber,
+    paymentId: params.paymentId,
+    referenceId: params.referenceId,
+    plan: params.plan,
+    amountPaise: params.amountPaise,
+    paidAt: params.paidAt.toISOString(),
+    expiresAt: params.expiresAt.toISOString(),
+    isAutopay: params.isAutopay,
+    email: user?.email ?? null,
+    emailSent: false,
+  };
+
+  if (user?.email) {
+    const emailMsg = paymentReceiptEmail({
+      receiptNumber,
+      paymentId: params.paymentId,
+      planLabel: params.plan === "ANNUAL" ? "Annual Pro (365 Days)" : "Monthly Pro (30 Days)",
+      amountRupees: formatRupees(params.amountPaise),
+      billingMode: params.isAutopay ? "Autopay" : "One-time",
+      paidDate: formatDateIN(params.paidAt),
+      expiresDate: formatDateIN(params.expiresAt),
+    });
+    // Send asynchronously so SMTP hiccups never fail a verified payment.
+    sendEmail({ to: user.email, ...emailMsg }).catch((err) => {
+      console.warn("Could not send payment receipt email:", err?.message ?? err);
+    });
+    receipt.emailSent = true;
+  }
+
+  return receipt;
+}
 
 /** Public pricing config so the mobile app always reflects Admin settings. */
 paymentsRouter.get("/pricing", async (_req, res) => {
@@ -218,10 +273,20 @@ paymentsRouter.post("/verify-subscription", requireAuth, paymentLimit, async (re
     paymentId: body.razorpay_payment_id,
     signature: body.razorpay_signature,
   });
+  const receipt = await buildAndSendReceipt({
+    userId: updated.userId,
+    paymentId: body.razorpay_payment_id,
+    referenceId: body.razorpay_subscription_id,
+    plan: updated.plan as PlanType,
+    amountPaise: updated.amountPaise,
+    paidAt: new Date(),
+    expiresAt: updated.currentEnd ?? new Date(Date.now() + (updated.plan === "ANNUAL" ? 365 : 30) * 86_400_000),
+    isAutopay: true,
+  });
   sendToUser(updated.userId, "subscription:active", { subscriptionId: body.razorpay_subscription_id, plan: updated.plan });
   sendToAdmins("subscription:active", { subscriptionId: body.razorpay_subscription_id, plan: updated.plan });
 
-  res.json({ ok: true });
+  res.json({ ok: true, receipt });
 });
 
 paymentsRouter.post("/cancel-subscription", requireAuth, paymentLimit, async (_req, res) => {
@@ -400,10 +465,24 @@ paymentsRouter.post("/verify", requireAuth, paymentLimit, async (req, res) => {
     paymentId: body.razorpay_payment_id,
     signature: body.razorpay_signature,
   });
+  const user = await prisma.user.findUnique({
+    where: { id: updated.userId },
+    select: { premiumUntil: true },
+  });
+  const receipt = await buildAndSendReceipt({
+    userId: updated.userId,
+    paymentId: body.razorpay_payment_id,
+    referenceId: body.razorpay_order_id,
+    plan: updated.plan as PlanType,
+    amountPaise: updated.amountPaise,
+    paidAt: updated.paidAt ?? new Date(),
+    expiresAt: user?.premiumUntil ?? new Date(Date.now() + (updated.plan === "ANNUAL" ? 365 : 30) * 86_400_000),
+    isAutopay: false,
+  });
   sendToUser(updated.userId, "payment:captured", { orderId: updated.razorpayOrderId, plan: updated.plan, amountPaise: updated.amountPaise });
   sendToAdmins("payment:captured", { orderId: updated.razorpayOrderId, plan: updated.plan, amountPaise: updated.amountPaise });
 
-  res.json({ ok: true });
+  res.json({ ok: true, receipt });
 });
 
 // ---- Razorpay Webhook Lifecycle ----
